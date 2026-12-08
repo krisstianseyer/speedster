@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-family), Verdana, Geneva, "Segoe UI", Tahoma, sans-serif;
+  --font-mono: var(--font-family), "Cascadia Mono", Consolas, monospace;
+
+  --color-shell: var(--shell);
+  --color-panel: var(--panel);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-fill: var(--fill);
+  --color-hover: var(--hover);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-line: var(--accent-line);
+  --color-positive: var(--positive);
+  --color-danger: var(--danger);
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+
+    --shell: #f4f5f8;
+    --panel: #ffffff;
+    --ink: #111113;
+    --muted: #6b7280;
+    --faint: #8a8f98;
+    --line: #e5e7eb;
+    --fill: #ebedf0;
+    --hover: #ebedf0;
+
+    --accent: #0f1117;
+    --accent-ink: #ffffff;
+    --accent-soft: color-mix(in oklab, var(--accent) 8%, var(--panel));
+    --accent-line: color-mix(in oklab, var(--accent) 24%, var(--panel));
+
+    --positive: #17a35e;
+    --danger: #c2413a;
+
+    --font-family: Verdana;
+    --font-scale: 1;
+    --zoom: 1;
+
+    font-size: calc(16px * var(--font-scale));
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark {
+    color-scheme: dark;
+
+    --shell: #212225;
+    --panel: #2a2c30;
+    --ink: #ecedef;
+    --muted: #9aa0a8;
+    --faint: #828892;
+    --line: #3a3d42;
+    --fill: #34373c;
+    --hover: #34373c;
+
+    --accent: #ecedef;
+    --accent-ink: #212225;
+  }
+
+  html,
+  body,
+  #app {
+    height: 100%;
+    margin: 0;
+    background: transparent;
+    overflow: hidden;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--ink);
+    font-size: 0.9375rem;
+    user-select: none;
+    cursor: default;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--accent) 22%, transparent);
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: default;
+  }
+
+  *:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--line);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--faint);
+    background-clip: padding-box;
+    border: 2px solid transparent;
+  }
+}
+
+@layer components {
+  .scroll-fade {
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
+  }
+
+  .tabnum {
+    font-variant-numeric: tabular-nums;
+  }
+}
