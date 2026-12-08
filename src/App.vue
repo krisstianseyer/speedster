@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -82,7 +82,49 @@ const gaugeValue = computed(() => {
   return result.value?.downloadMbps ?? 0;
 });
 
-const gaugePeak = computed(() => Math.max(liveMbps.value, result.value?.downloadMbps ?? 0));
+const SCALE_STEPS = [10, 20, 30, 50, 100, 200, 300, 500, 1000, 2000, 3000, 5000, 10000, 25000];
+
+function niceScale(value: number): number {
+  return SCALE_STEPS.find((step) => step >= value) ?? SCALE_STEPS[SCALE_STEPS.length - 1];
+}
+
+/// Chosen once per phase from the previous result, so the dial never rescales
+/// mid-measurement. A sustained overshoot may grow it once per phase.
+const gaugeScale = ref(500);
+let overScaleHits = 0;
+let growthAllowed = true;
+
+function scaleFor(download: boolean): number {
+  const base = download ? result.value?.downloadMbps : result.value?.uploadMbps;
+  if (!base || !Number.isFinite(base) || base <= 0) return download ? 100 : 50;
+  return niceScale(base * 1.2);
+}
+
+watch(liveMbps, (value) => {
+  if (!testing.value || !growthAllowed) return;
+  if (value > gaugeScale.value * 1.12) {
+    overScaleHits += 1;
+    if (overScaleHits >= 3) {
+      gaugeScale.value = niceScale(value * 1.3);
+      growthAllowed = false;
+      overScaleHits = 0;
+    }
+  } else {
+    overScaleHits = 0;
+  }
+});
+
+watch(phase, (value) => {
+  if (value === "connect" || value === "upload") {
+    overScaleHits = 0;
+    growthAllowed = true;
+    gaugeScale.value = scaleFor(value === "connect");
+  }
+  if (value === "done") {
+    const download = result.value?.downloadMbps ?? 0;
+    if (download > 0) gaugeScale.value = niceScale(download);
+  }
+});
 
 const statusLabel = computed(() => {
   if (error.value) return "Failed";
@@ -341,7 +383,10 @@ onMounted(async () => {
 
   await reloadHistory();
   const latest = history.value[0];
-  if (latest) result.value = latest;
+  if (latest) {
+    result.value = latest;
+    gaugeScale.value = niceScale(latest.downloadMbps);
+  }
 
   if (isTauri) {
     unlistenProgress = await onProgress((event) => applyProgress(event));
@@ -391,7 +436,7 @@ onUnmounted(() => {
         <div class="mt-4 grid place-items-center">
           <GaugeArc
             :value="gaugeValue"
-            :peak="gaugePeak"
+            :scale="gaugeScale"
             :direction="phase === 'upload' ? 'Upload' : 'Download'"
             :active="testing"
             :fraction="fraction"

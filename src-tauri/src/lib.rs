@@ -2,7 +2,8 @@ use std::collections::VecDeque;
 use std::fs;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
@@ -567,8 +568,6 @@ async fn measure_download(
         }
 
         let mut request_bytes: u64 = 0;
-        points.clear();
-        points.push_back((Instant::now(), total));
 
         'stream: loop {
             if Instant::now() >= deadline {
@@ -581,7 +580,10 @@ async fn measure_download(
                     total += len;
                     let now = Instant::now();
                     points.push_back((now, total));
-                    while points.len() > 32 {
+                    // Keep a rolling ~700 ms window across request boundaries so
+                    // the live rate does not dip to zero when a request ends.
+                    let cutoff = now.checked_sub(Duration::from_millis(700)).unwrap_or(now);
+                    while points.len() > 2 && points.front().is_some_and(|(at, _)| *at < cutoff) {
                         points.pop_front();
                     }
                     if now.duration_since(last_emit) >= Duration::from_millis(150) {
@@ -620,6 +622,25 @@ fn fraction_of(deadline: Instant, total_millis: u64) -> f64 {
     (elapsed / total_millis as f64).clamp(0.0, 1.0)
 }
 
+/// Upload body that counts the bytes handed to the transport, so the gauge can
+/// report throughput while a request is still in flight.
+fn counting_body(payload: Vec<u8>, counter: Arc<AtomicU64>) -> reqwest::Body {
+    const CHUNK: usize = 64 * 1024;
+    let stream = futures_util::stream::unfold((payload, 0usize), move |(data, offset)| {
+        let counter = Arc::clone(&counter);
+        async move {
+            if offset >= data.len() {
+                return None;
+            }
+            let end = (offset + CHUNK).min(data.len());
+            let chunk = data[offset..end].to_vec();
+            counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            Some((Ok::<Vec<u8>, std::io::Error>(chunk), (data, end)))
+        }
+    });
+    reqwest::Body::wrap_stream(stream)
+}
+
 async fn measure_upload(
     app: &AppHandle,
     client: &reqwest::Client,
@@ -628,31 +649,48 @@ async fn measure_upload(
     let url = target.upload_url().to_string();
     let deadline = Instant::now() + Duration::from_millis(UPLOAD_MILLIS);
     let mut samples: Vec<f64> = Vec::new();
-    let mut size: u64 = 4_000_000;
-    let mut payload = vec![0u8; size as usize];
+    let mut size: u64 = 2_000_000;
     let mut total: u64 = 0;
+    let phase_started = Instant::now();
 
     while Instant::now() < deadline && total < UPLOAD_BYTE_CAP {
-        if payload.len() as u64 != size {
-            payload = vec![0u8; size as usize];
-        }
-
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
 
+        let base = total;
+        let counter = Arc::new(AtomicU64::new(0));
         let request_started = Instant::now();
-        let response = client
+        let request = client
             .post(&url)
             .timeout(remaining.max(Duration::from_secs(2)))
             .header("Content-Type", "application/octet-stream")
             .header("Cache-Control", "no-store")
-            .body(payload.clone())
-            .send()
-            .await;
+            .body(counting_body(vec![0u8; size as usize], Arc::clone(&counter)))
+            .send();
+        tokio::pin!(request);
 
-        match response {
+        let mut ticker = tokio::time::interval(Duration::from_millis(150));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+        let outcome = loop {
+            tokio::select! {
+                result = &mut request => break result,
+                _ = ticker.tick() => {
+                    // A whole-phase average: the raw counter bursts while the
+                    // socket buffer drains, and a per-request window would
+                    // spike back up at every request boundary.
+                    let sent = base + counter.load(Ordering::Relaxed);
+                    let elapsed = phase_started.elapsed().as_secs_f64().max(0.05);
+                    let mbps = sent as f64 * 8.0 / elapsed / 1_000_000.0;
+                    let fraction = 0.55 + 0.45 * fraction_of(deadline, UPLOAD_MILLIS);
+                    emit_progress(app, "upload", mbps, fraction);
+                }
+            }
+        };
+
+        match outcome {
             Ok(response) if response.status().is_success() => {
                 let _ = response.bytes().await;
                 let elapsed = request_started.elapsed().as_secs_f64();
@@ -661,7 +699,7 @@ async fn measure_upload(
                     samples.push(mbps);
                     total += size;
                     let target_bytes = (mbps * 1_000_000.0 / 8.0 * 1.6) as u64;
-                    size = target_bytes.clamp(1_000_000, 32_000_000);
+                    size = target_bytes.clamp(512_000, 32_000_000);
                 }
                 let fraction = 0.55 + 0.45 * fraction_of(deadline, UPLOAD_MILLIS);
                 emit_progress(
@@ -672,7 +710,7 @@ async fn measure_upload(
                 );
             }
             _ => {
-                size = (size / 2).max(1_000_000);
+                size = (size / 2).max(512_000);
             }
         }
     }

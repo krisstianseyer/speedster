@@ -4,12 +4,12 @@ import { computed } from "vue";
 const props = withDefaults(
   defineProps<{
     value: number;
-    peak?: number;
+    scale?: number;
     direction?: "Download" | "Upload";
     active?: boolean;
     fraction?: number;
   }>(),
-  { peak: 0, direction: "Download", active: false, fraction: 0 },
+  { scale: 500, direction: "Download", active: false, fraction: 0 },
 );
 
 const emit = defineEmits<{ start: [] }>();
@@ -20,14 +20,6 @@ const CY = 108;
 const RADIUS = 86;
 const START = 135;
 const SWEEP = 270;
-
-const STEPS = [20, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000];
-
-const scaleMax = computed(() => {
-  const measured = Math.max(props.value, props.peak);
-  const target = measured > 0 ? measured * 1.1 : 500;
-  return STEPS.find((step) => step >= target) ?? STEPS[STEPS.length - 1];
-});
 
 function polar(angle: number, radius = RADIUS) {
   const radians = (angle * Math.PI) / 180;
@@ -44,13 +36,24 @@ function arcPath(from: number, to: number, radius = RADIUS): string {
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${radius} ${radius} 0 ${large} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
+/// The arc is drawn once and revealed with a dash offset, so no geometry is
+/// ever recomputed. Rebuilding the path with a CSS `d` transition snapped
+/// whenever the sweep crossed 180 degrees.
 const trackPath = arcPath(START, START + SWEEP);
 
-const valuePath = computed(() => {
-  const ratio = Math.min(1, Math.max(0, props.value / scaleMax.value));
-  if (ratio <= 0.002) return "";
-  return arcPath(START, START + SWEEP * ratio);
+const percent = computed(() => {
+  const ratio = props.scale > 0 ? props.value / props.scale : 0;
+  return Math.min(100, Math.max(0, ratio * 100));
 });
+
+// A gap far longer than the path means the dash pattern never repeats, so a
+// zero-length dash cannot paint a second dot at the end of the arc.
+const valueStyle = computed(() => ({
+  strokeDasharray: `${percent.value.toFixed(2)} 1000`,
+  transition: "stroke-dasharray 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+}));
+
+const showValue = computed(() => percent.value >= 0.5);
 
 function tickLabel(raw: number): string {
   if (raw >= 1000) {
@@ -63,7 +66,7 @@ function tickLabel(raw: number): string {
 const ticks = computed(() =>
   [0, 0.5, 1].map((ratio) => {
     const point = polar(START + SWEEP * ratio, RADIUS + 16);
-    return { ...point, label: tickLabel(scaleMax.value * ratio) };
+    return { ...point, label: tickLabel(props.scale * ratio) };
   }),
 );
 
@@ -86,23 +89,27 @@ const display = computed(() => {
     <svg :viewBox="`0 0 ${SIZE} ${SIZE}`" class="h-[15rem] w-[15rem]">
       <path
         :d="trackPath"
+        pathLength="100"
         fill="none"
         stroke="var(--line)"
         stroke-width="9"
         stroke-linecap="round"
+        stroke-dasharray="100 100"
       />
       <path
-        v-if="valuePath"
-        :d="valuePath"
+        :d="trackPath"
+        pathLength="100"
         fill="none"
         stroke="var(--accent)"
         stroke-width="9"
         stroke-linecap="round"
-        class="transition-[d] duration-150 ease-out"
+        :style="valueStyle"
+        class="transition-opacity duration-200"
+        :class="showValue ? 'opacity-100' : 'opacity-0'"
       />
       <text
         v-for="tick in ticks"
-        :key="tick.label"
+        :key="`${tick.label}-${tick.x}`"
         :x="tick.x"
         :y="tick.y"
         text-anchor="middle"

@@ -44,7 +44,7 @@ Windows:
 npm run tauri build
 ```
 
-- Installer: `src-tauri/target/release/bundle/nsis/Speedster_1.0.0_x64-setup.exe`
+- Installer: `src-tauri/target/release/bundle/nsis/Speedster_1.0.1_x64-setup.exe`
 - Portable: `src-tauri/target/release/speedster.exe`
 
 macOS (universal, run on macOS):
