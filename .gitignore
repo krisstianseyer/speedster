@@ -14,3 +14,5 @@ final-preview.png
 
 releases/
 .scratch/
+.keys/
+.env

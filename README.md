@@ -8,15 +8,17 @@ A small Windows desktop app that measures your download and upload speed, latenc
 - Vue 3 + TypeScript + Vite
 - Tailwind CSS v4
 - Cloudflare (`speed.cloudflare.com`) as the primary provider, LibreSpeed public servers as an automatic fallback
-- Light and dark themes, accent color, font family and text size settings, Ctrl + mouse wheel zoom
+- `tauri-plugin-updater` for signed updates from GitHub Releases
 
 ## Features
 
 - One-click test: latency, download (~8 s) and upload (~8 s) with a live dial
 - Download and upload in Mbps/Gbps, ping and jitter in milliseconds
 - WAN IP address and the test server that was used (e.g. `Miami (MIA)`)
-- Local history of the last 50 tests, stored in the app data folder
-- Optional automatic test every 15, 30, 60 or 120 minutes
+- Local history with a configurable size (10 to 1000 results, oldest dropped first)
+- Automatic tests with a custom interval in seconds, minutes, hours or days; the shortest allowed gap is 60 seconds so the free test endpoints are not abused
+- Background auto-update from GitHub Releases, with its own check interval
+- Light and dark themes, accent color, font family and text size settings, Ctrl + wheel zoom
 - Copy the WAN IP or a one-line result summary
 - No telemetry; only test traffic and the server lookup leave the machine
 
@@ -60,4 +62,14 @@ Linux (run on Linux):
 npm run tauri build -- --bundles appimage,deb
 ```
 
-The `Release` GitHub Actions workflow builds the macOS and Linux packages on native runners and attaches them to the same GitHub Release when a `v*` tag is pushed. Builds are unsigned; macOS users must approve the app on first launch.
+The `Release` GitHub Actions workflow builds the macOS and Linux packages on native runners, attaches them to the same GitHub Release when a `v*` tag is pushed, and writes `latest.json` for the in-app updater.
+
+Auto-update artifacts are signed. Generate the keypair once and keep the private key out of the repository:
+
+```bash
+npx tauri signer generate -w .keys/speedster.key
+```
+
+Then export `TAURI_SIGNING_PRIVATE_KEY` (the file contents) before `npm run tauri build`, and store the same value as the `TAURI_SIGNING_PRIVATE_KEY` GitHub Actions secret. See `.env.example`.
+
+Builds are unsigned by a Windows code-signing certificate; macOS users must approve the app on first launch.

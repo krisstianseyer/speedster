@@ -18,6 +18,8 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "clipboard-manager:allow-write-text",
-    "opener:default"
+    "opener:default",
+    "updater:default",
+    "process:allow-restart"
   ]
 }

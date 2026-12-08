@@ -27,8 +27,11 @@ export type ThemeMode = "light" | "dark" | "system";
 
 export interface Settings {
   autoTest: boolean;
-  intervalMinutes: number;
+  intervalSeconds: number;
   showAutoTests: boolean;
+  historyLimit: number;
+  autoUpdate: boolean;
+  updateIntervalSeconds: number;
   theme: ThemeMode;
   accent: string;
   fontFamily: string;
@@ -38,8 +41,11 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   autoTest: false,
-  intervalMinutes: 30,
+  intervalSeconds: 1800,
   showAutoTests: true,
+  historyLimit: 50,
+  autoUpdate: true,
+  updateIntervalSeconds: 21600,
   theme: "system",
   accent: "",
   fontFamily: "Verdana",
@@ -47,7 +53,42 @@ export const DEFAULT_SETTINGS: Settings = {
   zoom: 1,
 };
 
-export const INTERVAL_OPTIONS = [15, 30, 60, 120] as const;
+/// One test per minute is the shortest interval allowed, so the free test
+/// endpoints are not hammered by automatic runs.
+export const MIN_INTERVAL_SECONDS = 60;
+export const MAX_INTERVAL_SECONDS = 30 * 24 * 60 * 60;
+export const MIN_UPDATE_INTERVAL_SECONDS = 15 * 60;
+export const MIN_HISTORY_LIMIT = 10;
+export const MAX_HISTORY_LIMIT = 1000;
+
+export const UNIT_OPTIONS = [
+  { label: "seconds", seconds: 1 },
+  { label: "minutes", seconds: 60 },
+  { label: "hours", seconds: 3600 },
+  { label: "days", seconds: 86400 },
+] as const;
+
+export function splitInterval(totalSeconds: number): { value: number; unit: number } {
+  const seconds = Math.max(1, Math.round(totalSeconds));
+  for (const unit of [86400, 3600, 60]) {
+    if (seconds % unit === 0) return { value: seconds / unit, unit };
+  }
+  return { value: seconds, unit: 1 };
+}
+
+export function unitLabel(unit: number): string {
+  const match = UNIT_OPTIONS.find((option) => option.seconds === unit);
+  return match ? match.label : "seconds";
+}
+
+export function describeInterval(totalSeconds: number): string {
+  const { value, unit } = splitInterval(totalSeconds);
+  const label = unitLabel(unit);
+  const single = value === 1 ? label.slice(0, -1) : label;
+  return `${value} ${single}`;
+}
+
+export const KO_FI_URL = "https://ko-fi.com/krisstian";
 
 export const FONT_OPTIONS = [
   "Verdana",
@@ -101,6 +142,15 @@ export async function openRepo(): Promise<void> {
     return;
   }
   window.open(REPO_URL, "_blank", "noopener");
+}
+
+export async function openKoFi(): Promise<void> {
+  if (isTauri) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(KO_FI_URL);
+    return;
+  }
+  window.open(KO_FI_URL, "_blank", "noopener");
 }
 
 const HISTORY_KEY = "speedster:history";

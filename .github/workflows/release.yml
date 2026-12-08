@@ -66,6 +66,8 @@ jobs:
         run: npm ci
 
       - name: Build universal DMG
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: npm run tauri build -- --target universal-apple-darwin --bundles dmg
 
       - name: Upload macOS build
@@ -120,6 +122,7 @@ jobs:
       - name: Build AppImage and deb
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: npm run tauri build -- --bundles appimage,deb
 
       - name: Upload Linux builds
@@ -136,7 +139,14 @@ jobs:
           OUT_DEB="Speedster_${VERSION}_linux_amd64.deb"
           cp "$APPIMAGE" "$OUT_APPIMAGE"
           cp "$DEB" "$OUT_DEB"
+          APPIMAGE_SIG="${APPIMAGE}.sig"
+          if [ -f "$APPIMAGE_SIG" ]; then
+            cp "$APPIMAGE_SIG" "${OUT_APPIMAGE}.sig"
+          fi
           gh release upload "$RELEASE_TAG" "$OUT_APPIMAGE" "$OUT_DEB" --repo "$GITHUB_REPOSITORY" --clobber
+          if [ -f "${OUT_APPIMAGE}.sig" ]; then
+            gh release upload "$RELEASE_TAG" "${OUT_APPIMAGE}.sig" --repo "$GITHUB_REPOSITORY" --clobber
+          fi
 
   checksums:
     name: Release checksums
@@ -152,7 +162,7 @@ jobs:
           mkdir -p assets
           cd assets
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern '*.7z' --pattern '*.exe' --pattern '*.dmg' --pattern '*.AppImage' --pattern '*.deb' \
+            --pattern '*.exe' --pattern '*.dmg' --pattern '*.AppImage' --pattern '*.deb' \
             --clobber
           find . -maxdepth 1 -type f -printf '%f\n' | sort | while read -r file; do
             sha256sum "$file"
@@ -161,3 +171,36 @@ jobs:
           cat "Speedster_${VERSION}_SHA256SUMS.txt"
           gh release upload "$RELEASE_TAG" "Speedster_${VERSION}_SHA256SUMS.txt" \
             --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Build updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}"
+          mkdir -p updater
+          cd updater
+          WINDOWS_URL="${BASE}/Speedster_${VERSION}_x64-setup.exe"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "Speedster_${VERSION}_x64-setup.exe.sig" \
+            --pattern "Speedster_${VERSION}_linux_amd64.AppImage.sig" \
+            --clobber
+          jq -n --arg version "$VERSION" --arg url "$WINDOWS_URL" \
+            --arg sig "$(cat "Speedster_${VERSION}_x64-setup.exe.sig")" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{
+              version: $version,
+              pub_date: $date,
+              notes: "See the release notes on GitHub.",
+              platforms: {}
+            }
+            | .platforms["windows-x86_64"] = { signature: $sig, url: $url }' > latest.json
+          if [ -f "Speedster_${VERSION}_linux_amd64.AppImage.sig" ]; then
+            jq --arg url "${BASE}/Speedster_${VERSION}_linux_amd64.AppImage" \
+              --arg sig "$(cat "Speedster_${VERSION}_linux_amd64.AppImage.sig")" \
+              '.platforms["linux-x86_64"] = { signature: $sig, url: $url }' latest.json > latest.tmp
+            mv latest.tmp latest.json
+          fi
+          cat latest.json
+          gh release upload "$RELEASE_TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber

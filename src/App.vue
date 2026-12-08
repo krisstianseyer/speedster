@@ -15,7 +15,6 @@ import {
   formatMs,
   formatSpeed,
   getWindowState,
-  HISTORY_LIMIT,
   isTauri,
   loadHistory,
   loadSettings,
@@ -32,6 +31,12 @@ import {
   type SpeedResult,
 } from "./lib/api";
 import { applyAppearance, clampZoom, watchSystemTheme } from "./lib/theme";
+import {
+  checkForUpdate,
+  installUpdate,
+  restartApp,
+  type UpdateStatus,
+} from "./lib/updater";
 
 type Phase = ProgressEvent["phase"] | "idle";
 
@@ -58,6 +63,9 @@ const notice = ref<string | null>(null);
 const copiedMain = ref(false);
 const copiedId = ref<string | null>(null);
 const confirmingClear = ref(false);
+const updateStatus = ref<UpdateStatus>("idle");
+const updateVersion = ref("");
+const updateProgress = ref(0);
 
 const win = isTauri ? getCurrentWindow() : null;
 const appVersion = __APP_VERSION__;
@@ -65,6 +73,7 @@ const appVersion = __APP_VERSION__;
 let copyTimer: number | undefined;
 let clearTimer: number | undefined;
 let noticeTimer: number | undefined;
+let updateTimer: number | undefined;
 let saveToken = 0;
 let unlistenProgress: UnlistenFn | null = null;
 let unlistenAuto: UnlistenFn | null = null;
@@ -322,11 +331,70 @@ async function updateSettings(patch: Partial<Settings>): Promise<void> {
   savingSettings.value = true;
   try {
     const saved = await saveSettings(next);
-    if (token === saveToken) settings.value = saved;
+    if (token === saveToken) {
+      settings.value = saved;
+      await reloadHistory();
+      scheduleUpdateChecks();
+    }
   } catch {
     if (token === saveToken) await refreshSettings();
   } finally {
     if (token === saveToken) savingSettings.value = false;
+  }
+}
+
+function scheduleUpdateChecks(): void {
+  window.clearTimeout(updateTimer);
+  if (!isTauri || !settings.value.autoUpdate) return;
+  const delay = Math.max(60, settings.value.updateIntervalSeconds) * 1000;
+  updateTimer = window.setTimeout(async () => {
+    await checkUpdates(false);
+    scheduleUpdateChecks();
+  }, delay);
+}
+
+async function checkUpdates(manual: boolean): Promise<void> {
+  if (!isTauri) {
+    updateStatus.value = manual ? "current" : "idle";
+    return;
+  }
+  if (updateStatus.value === "checking" || updateStatus.value === "downloading") return;
+
+  updateStatus.value = "checking";
+  try {
+    const version = await checkForUpdate();
+    if (version) {
+      updateVersion.value = version;
+      updateStatus.value = "available";
+      notice.value = `Speedster ${version} is available in Settings → Auto-update.`;
+    } else {
+      updateStatus.value = "current";
+    }
+  } catch {
+    updateStatus.value = manual ? "error" : "idle";
+  }
+}
+
+async function installUpdateNow(): Promise<void> {
+  if (updateStatus.value !== "available") return;
+  updateStatus.value = "downloading";
+  updateProgress.value = 0;
+  try {
+    await installUpdate((percent) => {
+      updateProgress.value = percent;
+    });
+    updateStatus.value = "ready";
+    notice.value = `Speedster ${updateVersion.value} is ready. Restart to finish updating.`;
+  } catch {
+    updateStatus.value = "error";
+  }
+}
+
+async function restartNow(): Promise<void> {
+  try {
+    await restartApp();
+  } catch {
+    /* the update is applied on the next launch anyway */
   }
 }
 
@@ -398,6 +466,9 @@ onMounted(async () => {
       /* automatic results still land in the state file */
     }
   }
+
+  scheduleUpdateChecks();
+  if (settings.value.autoUpdate) void checkUpdates(false);
 });
 
 onUnmounted(() => {
@@ -406,6 +477,7 @@ onUnmounted(() => {
   window.clearTimeout(copyTimer);
   window.clearTimeout(clearTimer);
   window.clearTimeout(noticeTimer);
+  window.clearTimeout(updateTimer);
   unlistenProgress?.();
   unlistenAuto?.();
   stopThemeWatch?.();
@@ -582,6 +654,14 @@ onUnmounted(() => {
           >
             <span class="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-positive" />
             <p class="min-w-0 flex-1 text-[0.7rem] leading-4 text-muted">{{ notice }}</p>
+            <button
+              v-if="updateStatus === 'ready'"
+              type="button"
+              class="h-6 shrink-0 rounded-md bg-accent px-2 text-[0.66rem] font-medium text-accent-ink"
+              @click="restartNow"
+            >
+              Restart
+            </button>
           </div>
 
           <div class="mt-3 grid grid-cols-4 gap-2">
@@ -714,7 +794,7 @@ onUnmounted(() => {
                   ? `${hiddenAutoCount} automatic test${hiddenAutoCount === 1 ? '' : 's'} hidden by settings`
                   : undefined
               "
-              >{{ visibleHistory.length }}/{{ HISTORY_LIMIT }} saved</span
+              >{{ visibleHistory.length }}/{{ settings.historyLimit }} saved</span
             >
           </div>
         </template>
@@ -724,8 +804,14 @@ onUnmounted(() => {
           :settings="settings"
           :saving="savingSettings"
           :version="appVersion"
+          :update-status="updateStatus"
+          :update-version="updateVersion"
+          :update-progress="updateProgress"
           @close="closeSettings"
           @update="updateSettings"
+          @check-update="checkUpdates(true)"
+          @install-update="installUpdateNow"
+          @restart="restartNow"
         />
       </main>
     </div>

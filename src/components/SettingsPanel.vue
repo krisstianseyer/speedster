@@ -3,23 +3,36 @@ import {
   ACCENT_OPTIONS,
   FONT_OPTIONS,
   FONT_SCALE_OPTIONS,
-  INTERVAL_OPTIONS,
+  MAX_HISTORY_LIMIT,
+  MIN_HISTORY_LIMIT,
+  MIN_INTERVAL_SECONDS,
+  MIN_UPDATE_INTERVAL_SECONDS,
   REPO_LABEL,
+  describeInterval,
+  openKoFi,
   openRepo,
   type Settings,
   type ThemeMode,
 } from "../lib/api";
+import type { UpdateStatus } from "../lib/updater";
+import IntervalInput from "./IntervalInput.vue";
 import Toggle from "./Toggle.vue";
 
-defineProps<{
+const props = defineProps<{
   settings: Settings;
   saving: boolean;
   version: string;
+  updateStatus: UpdateStatus;
+  updateVersion: string;
+  updateProgress: number;
 }>();
 
 const emit = defineEmits<{
   close: [];
   update: [patch: Partial<Settings>];
+  checkUpdate: [];
+  installUpdate: [];
+  restart: [];
 }>();
 
 const themes: { key: ThemeMode; label: string }[] = [
@@ -28,14 +41,19 @@ const themes: { key: ThemeMode; label: string }[] = [
   { key: "system", label: "System" },
 ];
 
-function intervalLabel(value: number): string {
-  if (value === 60) return "60 minutes";
-  if (value === 120) return "2 hours";
-  return `${value} minutes`;
+function onInterval(value: number): void {
+  emit("update", { intervalSeconds: value });
 }
 
-function onInterval(event: Event): void {
-  emit("update", { intervalMinutes: Number((event.target as HTMLSelectElement).value) });
+function onUpdateInterval(value: number): void {
+  emit("update", { updateIntervalSeconds: value });
+}
+
+function onHistory(event: Event): void {
+  const raw = Number((event.target as HTMLInputElement).value);
+  const value = Math.min(MAX_HISTORY_LIMIT, Math.max(MIN_HISTORY_LIMIT, Math.round(raw) || MIN_HISTORY_LIMIT));
+  (event.target as HTMLInputElement).value = String(value);
+  emit("update", { historyLimit: value });
 }
 
 function onFont(event: Event): void {
@@ -45,6 +63,28 @@ function onFont(event: Event): void {
 function onZoom(event: Event): void {
   emit("update", { zoom: Number((event.target as HTMLInputElement).value) / 100 });
 }
+
+const updateLabel = (): string => {
+  switch (props.updateStatus) {
+    case "checking":
+      return "Checking for updates…";
+    case "current":
+      return "You are on the latest version.";
+    case "available":
+      return `Version ${props.updateVersion} is available.`;
+    case "downloading":
+      return `Downloading version ${props.updateVersion}… ${props.updateProgress}%`;
+    case "ready":
+      return `Version ${props.updateVersion} is downloaded. Restart to apply it.`;
+    case "error":
+      return "Could not check for updates. Try again later.";
+    default:
+      return "Speedster checks GitHub Releases for new versions.";
+  }
+};
+
+const busy = (): boolean =>
+  props.updateStatus === "checking" || props.updateStatus === "downloading";
 </script>
 
 <template>
@@ -113,7 +153,11 @@ function onZoom(event: Event): void {
               :aria-label="accent.label"
               :title="accent.label"
               class="h-5 w-5 rounded-full border transition-transform duration-100 hover:scale-110"
-              :class="settings.accent === accent.value ? 'ring-2 ring-accent ring-offset-2 ring-offset-panel' : 'border-line'"
+              :class="
+                settings.accent === accent.value
+                  ? 'ring-2 ring-accent ring-offset-2 ring-offset-panel'
+                  : 'border-line'
+              "
               :style="{
                 background: accent.value || 'linear-gradient(135deg,#0f1117 50%,#ecedef 50%)',
               }"
@@ -174,19 +218,24 @@ function onZoom(event: Event): void {
           class="mt-2.5 flex items-center justify-between gap-3 border-t border-line pt-2.5 transition-opacity duration-150"
           :class="{ 'opacity-45': !settings.autoTest }"
         >
-          <label for="auto-interval" class="text-[0.77rem] text-muted">Every</label>
-          <select
-            id="auto-interval"
-            :value="settings.intervalMinutes"
+          <span class="text-[0.77rem] text-muted">Every</span>
+          <IntervalInput
+            id="test-interval"
+            :model-value="settings.intervalSeconds"
+            :min="MIN_INTERVAL_SECONDS"
             :disabled="!settings.autoTest"
-            class="h-7 rounded-lg border border-line bg-panel px-2 pr-6 text-[0.74rem] text-ink disabled:bg-fill disabled:text-faint"
-            @change="onInterval"
-          >
-            <option v-for="minutes in INTERVAL_OPTIONS" :key="minutes" :value="minutes">
-              {{ intervalLabel(minutes) }}
-            </option>
-          </select>
+            @update:model-value="onInterval"
+          />
         </div>
+
+        <p
+          v-if="settings.autoTest"
+          class="mt-1.5 text-[0.66rem] leading-4 text-faint"
+        >
+          Runs {{ describeInterval(settings.intervalSeconds) }} apart. The shortest allowed gap is
+          one minute to avoid abusing the free test servers; a full test can transfer up to about
+          420 MB.
+        </p>
 
         <div class="mt-2.5 flex items-start justify-between gap-3 border-t border-line pt-2.5">
           <div class="min-w-0">
@@ -200,6 +249,91 @@ function onZoom(event: Event): void {
             :checked="settings.showAutoTests"
             @change="(value) => emit('update', { showAutoTests: value })"
           />
+        </div>
+      </div>
+
+      <div class="rounded-2xl border border-line px-3.5 py-3">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-[0.8rem] font-medium text-ink">History size</p>
+            <p class="mt-0.5 text-[0.7rem] leading-4 text-faint">
+              Keep the most recent results on this device. Older ones are dropped.
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <input
+              :value="settings.historyLimit"
+              type="number"
+              :min="MIN_HISTORY_LIMIT"
+              :max="MAX_HISTORY_LIMIT"
+              aria-label="Number of results to keep"
+              class="h-7 w-16 rounded-lg border border-line bg-panel px-1.5 text-right text-[0.74rem] tabnum text-ink"
+              @change="onHistory"
+            />
+            <span class="text-[0.7rem] text-faint">results</span>
+          </div>
+        </div>
+        <p class="mt-1.5 text-[0.66rem] text-faint">
+          From {{ MIN_HISTORY_LIMIT }} to {{ MAX_HISTORY_LIMIT }} results.
+        </p>
+      </div>
+
+      <div class="rounded-2xl border border-line px-3.5 py-3">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-[0.8rem] font-medium text-ink">Auto-update</p>
+            <p class="mt-0.5 text-[0.7rem] leading-4 text-faint">
+              Check GitHub Releases for a newer Speedster and install it in the background.
+            </p>
+          </div>
+          <Toggle
+            label="Auto-update"
+            :checked="settings.autoUpdate"
+            @change="(value) => emit('update', { autoUpdate: value })"
+          />
+        </div>
+
+        <div
+          class="mt-2.5 flex items-center justify-between gap-3 border-t border-line pt-2.5 transition-opacity duration-150"
+          :class="{ 'opacity-45': !settings.autoUpdate }"
+        >
+          <span class="text-[0.77rem] text-muted">Check every</span>
+          <IntervalInput
+            id="update-interval"
+            :model-value="settings.updateIntervalSeconds"
+            :min="MIN_UPDATE_INTERVAL_SECONDS"
+            :disabled="!settings.autoUpdate"
+            @update:model-value="onUpdateInterval"
+          />
+        </div>
+
+        <div class="mt-2.5 flex items-center justify-between gap-3 border-t border-line pt-2.5">
+          <p class="min-w-0 flex-1 text-[0.68rem] leading-4 text-faint">{{ updateLabel() }}</p>
+          <button
+            v-if="updateStatus === 'available'"
+            type="button"
+            class="h-7 rounded-lg bg-accent px-2.5 text-[0.72rem] font-medium text-accent-ink transition-opacity duration-100 hover:opacity-90"
+            @click="emit('installUpdate')"
+          >
+            Install
+          </button>
+          <button
+            v-else-if="updateStatus === 'ready'"
+            type="button"
+            class="h-7 rounded-lg bg-accent px-2.5 text-[0.72rem] font-medium text-accent-ink transition-opacity duration-100 hover:opacity-90"
+            @click="emit('restart')"
+          >
+            Restart
+          </button>
+          <button
+            v-else
+            type="button"
+            :disabled="busy()"
+            class="h-7 rounded-lg border border-line px-2.5 text-[0.72rem] font-medium text-muted transition-colors duration-100 hover:bg-fill hover:text-ink disabled:opacity-50"
+            @click="emit('checkUpdate')"
+          >
+            Check now
+          </button>
         </div>
       </div>
 
@@ -240,13 +374,23 @@ function onZoom(event: Event): void {
         <p class="mt-1 text-[0.68rem] leading-4 text-faint">
           Tests use free public servers. Only test traffic leaves this device; results stay local.
         </p>
-        <button
-          type="button"
-          class="mt-1.5 truncate text-left text-[0.66rem] text-faint transition-colors duration-100 hover:text-accent"
-          @click="openRepo"
-        >
-          {{ REPO_LABEL }}
-        </button>
+        <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button
+            type="button"
+            class="truncate text-left text-[0.66rem] text-faint transition-colors duration-100 hover:text-accent"
+            @click="openRepo"
+          >
+            {{ REPO_LABEL }}
+          </button>
+          <button
+            type="button"
+            class="text-[0.68rem] font-medium text-[#e11d48] transition-colors duration-100 hover:text-[#be123c]"
+            title="Support development on Ko-fi"
+            @click="openKoFi"
+          >
+            ❤️ Give Back
+          </button>
+        </div>
       </div>
     </div>
 

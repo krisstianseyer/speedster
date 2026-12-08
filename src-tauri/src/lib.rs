@@ -10,8 +10,6 @@ use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
-const HISTORY_LIMIT: usize = 50;
-
 const CF_META: &str = "https://speed.cloudflare.com/meta";
 const CF_DOWN: &str = "https://speed.cloudflare.com/__down";
 const CF_UP: &str = "https://speed.cloudflare.com/__up";
@@ -59,11 +57,14 @@ pub struct WindowState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub auto_test: bool,
-    pub interval_minutes: u32,
+    pub interval_seconds: u64,
     pub show_auto_tests: bool,
+    pub history_limit: u32,
+    pub auto_update: bool,
+    pub update_interval_seconds: u64,
     pub theme: String,
     pub accent: String,
     pub font_family: String,
@@ -71,12 +72,23 @@ pub struct Settings {
     pub zoom: f64,
 }
 
+/// One automatic test per minute is the shortest we allow: each run can move
+/// up to ~420 MB, so anything faster would hammer the free endpoints.
+pub const MIN_INTERVAL_SECONDS: u64 = 60;
+pub const MAX_INTERVAL_SECONDS: u64 = 30 * 24 * 60 * 60;
+pub const MIN_UPDATE_INTERVAL_SECONDS: u64 = 15 * 60;
+pub const MIN_HISTORY_LIMIT: u32 = 10;
+pub const MAX_HISTORY_LIMIT: u32 = 1000;
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             auto_test: false,
-            interval_minutes: 30,
+            interval_seconds: 1800,
             show_auto_tests: true,
+            history_limit: 50,
+            auto_update: true,
+            update_interval_seconds: 6 * 60 * 60,
             theme: "system".to_string(),
             accent: String::new(),
             font_family: "Verdana".to_string(),
@@ -101,7 +113,15 @@ impl Settings {
             value => value.chars().take(80).collect(),
         };
         Self {
-            interval_minutes: self.interval_minutes.clamp(5, 1440),
+            interval_seconds: self
+                .interval_seconds
+                .clamp(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS),
+            update_interval_seconds: self
+                .update_interval_seconds
+                .clamp(MIN_UPDATE_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS),
+            history_limit: self
+                .history_limit
+                .clamp(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT),
             font_scale: self.font_scale.clamp(0.85, 1.4),
             zoom: self.zoom.clamp(0.8, 1.8),
             theme,
@@ -800,7 +820,8 @@ fn record(app: &AppHandle, result: &SpeedResult, auto: bool) -> Result<Vec<Speed
     let mut entry = result.clone();
     entry.auto = auto;
     state.history.insert(0, entry);
-    state.history.truncate(HISTORY_LIMIT);
+    let limit = state.settings.history_limit.clamp(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT) as usize;
+    state.history.truncate(limit);
     write_state(app, &state)?;
     Ok(state.history)
 }
@@ -846,6 +867,7 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String>
     let settings = settings.normalized();
     let mut state = read_state(&app);
     state.settings = settings.clone();
+    state.history.truncate(settings.history_limit as usize);
     write_state(&app, &state)?;
     app.state::<AutoSignal>().0.notify_one();
     Ok(settings)
@@ -928,7 +950,7 @@ fn start_auto_test(app: AppHandle) {
 fn auto_interval(app: &AppHandle) -> Duration {
     let settings = read_state(app).settings;
     if settings.auto_test {
-        Duration::from_secs(settings.interval_minutes.max(1) as u64 * 60)
+        Duration::from_secs(settings.interval_seconds.max(MIN_INTERVAL_SECONDS))
     } else {
         Duration::from_secs(3600)
     }
@@ -946,6 +968,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             run_speed_test,
             load_history,
@@ -1060,5 +1084,26 @@ mod tests {
         assert_eq!(ip_version("203.0.113.42"), 4);
         assert_eq!(ip_version("2001:db8::1"), 6);
         assert_eq!(ip_version("not-an-address"), 4);
+    }
+    #[test]
+    fn settings_enforce_the_interval_floor() {
+        let clamped = Settings {
+            interval_seconds: 5,
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(clamped.interval_seconds, MIN_INTERVAL_SECONDS);
+    }
+
+    #[test]
+    fn settings_clamp_history_and_update_interval() {
+        let clamped = Settings {
+            history_limit: 5000,
+            update_interval_seconds: 10,
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(clamped.history_limit, MAX_HISTORY_LIMIT);
+        assert_eq!(clamped.update_interval_seconds, MIN_UPDATE_INTERVAL_SECONDS);
     }
 }
