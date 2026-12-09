@@ -32,6 +32,7 @@ export interface Settings {
   historyLimit: number;
   autoUpdate: boolean;
   updateIntervalSeconds: number;
+  autoStart: boolean;
   theme: ThemeMode;
   accent: string;
   fontFamily: string;
@@ -46,6 +47,7 @@ export const DEFAULT_SETTINGS: Settings = {
   historyLimit: 50,
   autoUpdate: true,
   updateIntervalSeconds: 21600,
+  autoStart: false,
   theme: "system",
   accent: "",
   fontFamily: "Verdana",

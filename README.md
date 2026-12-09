@@ -18,6 +18,7 @@ A small Windows desktop app that measures your download and upload speed, latenc
 - Local history with a configurable size (10 to 1000 results, oldest dropped first)
 - Automatic tests with a custom interval in seconds, minutes, hours or days; the shortest allowed gap is 60 seconds so the free test endpoints are not abused
 - Background auto-update from GitHub Releases, with its own check interval
+- Optional start on sign-in, registered for the current user without administrator rights
 - Light and dark themes, accent color, font family and text size settings, Ctrl + wheel zoom
 - Copy the WAN IP or a one-line result summary
 - No telemetry; only test traffic and the server lookup leave the machine

@@ -202,6 +202,25 @@ const busy = (): boolean =>
       <div class="rounded-2xl border border-line px-3.5 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
+            <p class="text-[0.8rem] font-medium text-ink">Start on sign-in</p>
+            <p class="mt-0.5 text-[0.7rem] leading-4 text-faint">
+              Open Speedster automatically when you sign in to this device.
+            </p>
+          </div>
+          <Toggle
+            label="Start on sign-in"
+            :checked="settings.autoStart"
+            @change="(value) => emit('update', { autoStart: value })"
+          />
+        </div>
+        <p v-if="settings.autoStart" class="mt-1.5 text-[0.66rem] leading-4 text-faint">
+          Registered for your user account only; no administrator rights are needed.
+        </p>
+      </div>
+
+      <div class="rounded-2xl border border-line px-3.5 py-3">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
             <p class="text-[0.8rem] font-medium text-ink">Test automatically</p>
             <p class="mt-0.5 text-[0.7rem] leading-4 text-faint">
               Run a speed test on a schedule while Speedster is open.

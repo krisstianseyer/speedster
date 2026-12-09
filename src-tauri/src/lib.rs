@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 const CF_META: &str = "https://speed.cloudflare.com/meta";
 const CF_DOWN: &str = "https://speed.cloudflare.com/__down";
@@ -65,6 +66,7 @@ pub struct Settings {
     pub history_limit: u32,
     pub auto_update: bool,
     pub update_interval_seconds: u64,
+    pub auto_start: bool,
     pub theme: String,
     pub accent: String,
     pub font_family: String,
@@ -89,6 +91,7 @@ impl Default for Settings {
             history_limit: 50,
             auto_update: true,
             update_interval_seconds: 6 * 60 * 60,
+            auto_start: false,
             theme: "system".to_string(),
             accent: String::new(),
             font_family: "Verdana".to_string(),
@@ -263,6 +266,22 @@ fn write_state(app: &AppHandle, state: &Persisted) -> Result<(), String> {
     }
     let text = serde_json::to_string_pretty(state).map_err(|err| err.to_string())?;
     fs::write(path, text).map_err(|err| err.to_string())
+}
+
+/// Keeps the OS startup entry in step with the saved setting. The check makes
+/// repeated calls cheap, and a moved portable executable re-registers its new
+/// path the next time Speedster starts.
+fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let manager = app.autolaunch();
+    if manager.is_enabled().unwrap_or(false) == enabled {
+        return Ok(());
+    }
+    let outcome = if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    };
+    outcome.map_err(|err| err.to_string())
 }
 
 fn build_client() -> Result<reqwest::Client, String> {
@@ -865,6 +884,7 @@ fn load_settings(app: AppHandle) -> Settings {
 #[tauri::command]
 fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String> {
     let settings = settings.normalized();
+    apply_autostart(&app, settings.auto_start)?;
     let mut state = read_state(&app);
     state.settings = settings.clone();
     state.history.truncate(settings.history_limit as usize);
@@ -970,6 +990,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .invoke_handler(tauri::generate_handler![
             run_speed_test,
             load_history,
@@ -981,6 +1002,8 @@ pub fn run() {
         .setup(|app| {
             app.manage(SessionState::default());
             app.manage(AutoSignal::default());
+            // Re-register the startup entry when a portable copy has moved.
+            let _ = apply_autostart(app.handle(), read_state(app.handle()).settings.auto_start);
             start_auto_test(app.handle().clone());
 
             if let Some(window) = app.get_webview_window("main") {
