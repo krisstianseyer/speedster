@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
@@ -67,6 +69,7 @@ pub struct Settings {
     pub auto_update: bool,
     pub update_interval_seconds: u64,
     pub auto_start: bool,
+    pub minimize_to_tray: bool,
     pub theme: String,
     pub accent: String,
     pub font_family: String,
@@ -92,6 +95,7 @@ impl Default for Settings {
             auto_update: true,
             update_interval_seconds: 6 * 60 * 60,
             auto_start: false,
+            minimize_to_tray: false,
             theme: "system".to_string(),
             accent: String::new(),
             font_family: "Verdana".to_string(),
@@ -282,6 +286,62 @@ fn apply_autostart(app: &AppHandle, enabled: bool) -> Result<(), String> {
         manager.disable()
     };
     outcome.map_err(|err| err.to_string())
+}
+
+const TRAY_ID: &str = "speedster-tray";
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Creates or removes the tray icon so it exists only while "Minimize to
+/// system tray" is on. The menu keeps a quit path that never hides the window.
+fn ensure_tray(app: &AppHandle, enabled: bool) {
+    if !enabled {
+        let _ = app.remove_tray_by_id(TRAY_ID);
+        return;
+    }
+    if app.tray_by_id(TRAY_ID).is_some() {
+        return;
+    }
+
+    let show = MenuItem::with_id(app, "show", "Show Speedster", true, None::<&str>);
+    let quit = MenuItem::with_id(app, "quit", "Quit Speedster", true, None::<&str>);
+    let (Ok(show), Ok(quit)) = (show, quit) else {
+        return;
+    };
+    let Ok(menu) = Menu::with_items(app, &[&show, &quit]) else {
+        return;
+    };
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("Speedster")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let _ = builder.build(app);
 }
 
 fn build_client() -> Result<reqwest::Client, String> {
@@ -889,6 +949,7 @@ fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, String>
     state.settings = settings.clone();
     state.history.truncate(settings.history_limit as usize);
     write_state(&app, &state)?;
+    ensure_tray(&app, settings.minimize_to_tray);
     app.state::<AutoSignal>().0.notify_one();
     Ok(settings)
 }
@@ -1004,13 +1065,19 @@ pub fn run() {
             app.manage(AutoSignal::default());
             // Re-register the startup entry when a portable copy has moved.
             let _ = apply_autostart(app.handle(), read_state(app.handle()).settings.auto_start);
+            ensure_tray(app.handle(), read_state(app.handle()).settings.minimize_to_tray);
             start_auto_test(app.handle().clone());
 
             if let Some(window) = app.get_webview_window("main") {
                 let handle = app.handle().clone();
                 let tracked = window.clone();
                 window.on_window_event(move |event| {
-                    if let WindowEvent::CloseRequested { .. } = event {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        if read_state(&handle).settings.minimize_to_tray {
+                            api.prevent_close();
+                            let _ = tracked.hide();
+                            return;
+                        }
                         if tracked.is_minimized().unwrap_or(false) {
                             return;
                         }

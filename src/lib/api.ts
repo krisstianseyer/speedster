@@ -33,6 +33,7 @@ export interface Settings {
   autoUpdate: boolean;
   updateIntervalSeconds: number;
   autoStart: boolean;
+  minimizeToTray: boolean;
   theme: ThemeMode;
   accent: string;
   fontFamily: string;
@@ -48,6 +49,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoUpdate: true,
   updateIntervalSeconds: 21600,
   autoStart: false,
+  minimizeToTray: false,
   theme: "system",
   accent: "",
   fontFamily: "Verdana",

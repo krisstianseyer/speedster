@@ -221,6 +221,26 @@ const busy = (): boolean =>
       <div class="rounded-2xl border border-line px-3.5 py-3">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
+            <p class="text-[0.8rem] font-medium text-ink">Minimize to system tray</p>
+            <p class="mt-0.5 text-[0.7rem] leading-4 text-faint">
+              Closing the window hides Speedster to the system tray instead of quitting. Use the
+              tray icon to reopen it or quit.
+            </p>
+          </div>
+          <Toggle
+            label="Minimize to system tray"
+            :checked="settings.minimizeToTray"
+            @change="(value) => emit('update', { minimizeToTray: value })"
+          />
+        </div>
+        <p v-if="settings.minimizeToTray" class="mt-1.5 text-[0.66rem] leading-4 text-faint">
+          Speedster keeps measuring on its schedule while hidden in the tray.
+        </p>
+      </div>
+
+      <div class="rounded-2xl border border-line px-3.5 py-3">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
             <p class="text-[0.8rem] font-medium text-ink">Test automatically</p>
             <p class="mt-0.5 text-[0.7rem] leading-4 text-faint">
               Run a speed test on a schedule while Speedster is open.
